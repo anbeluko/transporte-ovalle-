@@ -24,6 +24,11 @@ button.op{background:var(--card);color:var(--tx);border:1px solid var(--br);font
 a.btn{display:block;text-align:center;padding:14px;margin-top:10px;border-radius:10px;background:#0a7ea4;color:#fff;font-weight:700;text-decoration:none}
 #ruta{position:fixed;inset:0;z-index:2000;background:var(--bg);display:flex;flex-direction:column;padding:calc(10px + env(safe-area-inset-top)) 12px calc(10px + env(safe-area-inset-bottom))}
 #mapaRuta{flex:1;border-radius:10px;z-index:0}
+#mapaVivo{height:280px;border-radius:10px;z-index:0;margin-bottom:8px}
+#msgs{max-height:200px;overflow-y:auto}
+#msgs p{margin:6px 0;padding:8px;border-radius:8px;border:1px solid var(--br)}
+#msgs p.mio{margin-left:40px;background:var(--bg)}
+#toast{position:fixed;left:12px;right:12px;top:calc(12px + env(safe-area-inset-top));z-index:3000;background:#ffd84d;color:#111;padding:16px;border-radius:12px;font-weight:700;font-size:18px}
 </style>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
 </head>
@@ -192,7 +197,7 @@ async function pasajero(mio){
   } else if(s.estado === 'tomada'){
     const c = s.conductor;
     h = `<div class="card"><h2>${esc(c.nombre)} va a buscarte</h2>
-      <p>${esc(c.auto)} ${esc(c.color)}<br>Patente <b>${esc(c.patente)}</b></p></div>`;
+      <p>${esc(c.auto)} ${esc(c.color)}<br>Patente <b>${esc(c.patente)}</b></p></div><div id="mapaVivo"></div><p id="eta"></p><div id="chat"></div>`;
   } else {
     h = `<div class="card"><h2>Viaje ${s.estado === 'terminada' ? 'terminado' : 'cancelado'}</h2><button id="nuevo">Pedir otro</button></div>`;
   }
@@ -202,6 +207,7 @@ async function pasajero(mio){
     });
     al('nuevo', async () => guardar('pedido'));
   }
+  if(s.estado === 'tomada'){ enVivo(s); await chat(id, null); }
 }
 
 /* ver ruta antes de tomar */
@@ -247,10 +253,114 @@ async function verRuta(t, x){
   $('km').textContent = texto;
 }
 
+/* chat */
+function toast(texto){
+  $('toast')?.remove();
+  const d = document.createElement('div'); d.id = 'toast'; d.textContent = '💬 ' + texto;
+  d.onclick = () => d.remove(); document.body.appendChild(d);
+  setTimeout(() => d.remove(), 8000);
+}
+async function chat(id, token){
+  const caja = $('chat'), yo = token ? 'conductor' : 'cliente';
+  if(!caja) return;
+  if(!caja.firstChild){
+    const rapidos = token ? ['Voy en camino','Estoy llegando','Ya llegué, estoy afuera'] : ['Ya salgo','Espérame 2 minutos'];
+    caja.innerHTML = `<div class="card"><b>Chat</b><div id="msgs"></div>${rapidos.map((r,i) =>
+      `<button class="op" id="r${i}">${r}</button>`).join('')}
+      <input id="txt" maxlength="200" placeholder="Escribe un mensaje"><button id="enviar">Enviar</button></div>`;
+    const enviar = async texto => {
+      if(!await rpc('enviar_mensaje',{p_id:id, p_texto:texto, p_token:token})) alert('El viaje ya no está activo');
+    };
+    rapidos.forEach((r,i) => al('r'+i, () => enviar(r)));
+    al('enviar', async () => {
+      const t = $('txt').value.trim();
+      if(t){ await enviar(t); $('txt').value = ''; }
+    });
+  }
+  const m = await rpc('ver_mensajes',{p_id:id, p_token:token});
+  if(!caja.isConnected) return;
+  const lista = caja.querySelector('#msgs'), html = m.map(x =>
+    `<p class="${x.de === yo ? 'mio' : ''}">${esc(x.texto)}</p>`).join('');
+  if(lista.dataset.n !== String(m.length)){
+    lista.dataset.n = m.length; lista.innerHTML = html; lista.scrollTop = lista.scrollHeight;
+  }
+  const clave = 'visto_' + yo;
+  const nuevos = m.filter(x => x.de !== yo && x.id > Number(leer(clave)));
+  if(nuevos.length){
+    const u = nuevos[nuevos.length-1];
+    guardar(clave, u.id); toast(u.texto); sonar();
+  }
+}
+
+/* mapa en vivo del cliente */
+let vivo;
+async function enVivo(s){
+  const caja = $('mapaVivo');
+  if(!caja) return;
+  if(!vivo || vivo.caja !== caja){
+    const mapa = L.map(caja).setView([-30.6015,-71.199], 14);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+      {maxZoom:19, attribution:'© OpenStreetMap'}).addTo(mapa);
+    const fijos = [['Recogida',s.origen_lat,s.origen_lng],['Destino',s.destino_lat,s.destino_lng]]
+      .filter(p => p[1] != null).map(p => {
+        L.marker([p[1],p[2]]).addTo(mapa).bindTooltip(p[0], {permanent:true});
+        return [p[1],p[2]];
+      });
+    if(fijos.length) mapa.fitBounds(fijos, {padding:[40,40], maxZoom:16});
+    vivo = {caja, mapa, fijos, ruta:0};
+  }
+  const c = s.conductor, v = vivo;
+  if(c.lat == null){ $('eta').textContent = 'Esperando la ubicación del conductor…'; return; }
+  const ll = [c.lat, c.lng];
+  if(!v.auto){
+    v.auto = L.marker(ll, {icon:L.divIcon({html:'🚗', className:'', iconSize:[28,28]})}).addTo(v.mapa);
+    v.mapa.fitBounds([...v.fijos, ll], {padding:[40,40], maxZoom:16});
+  } else v.auto.setLatLng(ll);
+  v.viejo = c.edad > 20 ? ` (ubicación de hace ${c.edad < 120 ? Math.round(c.edad) + ' s' : Math.round(c.edad/60) + ' min'})` : '';
+  if(s.origen_lat != null && Date.now() - v.ruta > 15000){
+    v.ruta = Date.now();
+    let m, seg;
+    try{
+      const r = await (await fetch(`https://router.project-osrm.org/route/v1/driving/${c.lng},${c.lat};${s.origen_lng},${s.origen_lat}?overview=false`)).json();
+      m = r.routes[0].distance; seg = r.routes[0].duration;
+    }catch(e){ m = v.mapa.distance(ll, [s.origen_lat,s.origen_lng]); seg = m/7; }
+    v.texto = `A ${(m/1000).toFixed(1).replace('.', ',')} km · llega en ~${Math.max(1, Math.round(seg/60))} min`;
+  }
+  if($('eta')) $('eta').textContent = (v.texto || 'Conductor en el mapa') + v.viejo;
+}
+
+/* envío de ubicación del conductor */
+let watch = null, reloj, pos, enviado = 0, pantalla;
+const gpsTexto = t => { if($('gps2')) $('gps2').textContent = t; };
+async function enviarPos(){
+  if(!pos || !leer('token') || Date.now() - enviado < 3500) return;
+  enviado = Date.now();
+  try{
+    const ok = await rpc('enviar_ubicacion',{p_token:leer('token'), p_lat:pos.latitude, p_lng:pos.longitude});
+    if(ok) gpsTexto('📡 Compartiendo tu ubicación'); else seguir(false);
+  }catch(e){ gpsTexto('Sin conexión para enviar la ubicación'); }
+}
+async function pantallaEncendida(){
+  try{ pantalla = await navigator.wakeLock.request('screen'); }catch(e){}
+}
+function seguir(activo){
+  if(activo && watch === null){
+    watch = navigator.geolocation.watchPosition(g => { pos = g.coords; enviarPos(); },
+      () => gpsTexto('⚠️ Activa el permiso de ubicación'), {enableHighAccuracy:true});
+    reloj = setInterval(enviarPos, 4000);
+    pantallaEncendida();
+  } else if(!activo && watch !== null){
+    navigator.geolocation.clearWatch(watch); clearInterval(reloj);
+    watch = null; pos = null; pantalla?.release();
+  }
+}
+document.addEventListener('visibilitychange', () => { if(!document.hidden && watch !== null) pantallaEncendida(); });
+
 /* conductor */
 const waze = (lat,lng,texto) => 'https://waze.com/ul?' +
   (lat != null ? `ll=${lat},${lng}` : `q=${encodeURIComponent(texto)}`) + '&navigate=yes';
 async function login(){
+  seguir(false);
   if(vista.includes('id="entrar"')) return;
   const lista = await rpc('listar_conductores');
   pintar(`<div class="card"><h2>Conductores</h2><select id="quien">${lista.map(c =>
@@ -277,7 +387,7 @@ async function conductor(mio){
       Desde: ${esc(s.origen)}<br>Hasta: ${esc(s.destino)}</p>
       <a class="btn" target="_blank" href="${waze(s.origen_lat,s.origen_lng,s.origen)}">Ir a buscarlo en Waze</a>
       <a class="btn" target="_blank" href="${waze(s.destino_lat,s.destino_lng,s.destino)}">Llevarlo en Waze</a>
-      <button id="fin">Servicio terminado</button></div>`;
+      <p id="gps2"></p><button id="fin">Servicio terminado</button></div><div id="chat"></div>`;
   } else {
     h = `<button id="estado" class="${p.disponible ? '' : 'gris'}">${p.disponible ?
       '🟢 Disponible (tocar para pausar)' : '⚪ No disponible (tocar para activar)'}</button><p></p>`;
@@ -289,7 +399,10 @@ async function conductor(mio){
   if(abierta && !p.pendientes.some(x => x.id === abierta)) cerrarRuta();
   if(p.pendientes.some(x => !vistos.includes(x.id))) sonar();
   vistos = p.pendientes.map(x => x.id);
-  if(!pintar(h)) return;
+  const cambio = pintar(h);
+  seguir(!!s);
+  if(s) chat(s.id, t).catch(() => {});
+  if(!cambio) return;
   al('estado', () => rpc('cambiar_disponible',{p_token:t,p_disponible:!p.disponible}));
   al('fin', () => rpc('terminar_servicio',{p_token:t}));
   p.pendientes.forEach((x,i) => {
@@ -344,3 +457,4 @@ refrescar();
 </script>
 </body>
 </html>
+
