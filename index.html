@@ -22,6 +22,8 @@ button.gris{background:#66706c}
 #mapa{height:280px;border-radius:10px;margin-top:10px;z-index:0}
 button.op{background:var(--card);color:var(--tx);border:1px solid var(--br);font-weight:400;text-align:left;margin-top:4px}
 a.btn{display:block;text-align:center;padding:14px;margin-top:10px;border-radius:10px;background:#0a7ea4;color:#fff;font-weight:700;text-decoration:none}
+#ruta{position:fixed;inset:0;z-index:2000;background:var(--bg);display:flex;flex-direction:column;padding:calc(10px + env(safe-area-inset-top)) 12px calc(10px + env(safe-area-inset-bottom))}
+#mapaRuta{flex:1;border-radius:10px;z-index:0}
 </style>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
 </head>
@@ -202,6 +204,49 @@ async function pasajero(mio){
   }
 }
 
+/* ver ruta antes de tomar */
+let abierta = null;
+function cerrarRuta(){ $('ruta')?.remove(); abierta = null; }
+async function tomar(t, id){
+  if(!await rpc('tomar_servicio',{p_token:t, p_id:id})) alert('No se pudo tomar: quizás otro conductor lo tomó primero');
+  cerrarRuta();
+}
+async function verRuta(t, x){
+  cerrarRuta(); abierta = x.id;
+  const caja = document.createElement('div'); caja.id = 'ruta';
+  caja.innerHTML = `<p><b>A:</b> ${esc(x.origen)}<br><b>B:</b> ${esc(x.destino)}<br><b id="km">Calculando…</b></p>
+    <div id="mapaRuta"></div><button id="tomarRuta">Tomar servicio</button>
+    <button class="gris" id="cerrar">Volver</button>`;
+  document.body.appendChild(caja);
+  $('cerrar').onclick = cerrarRuta;
+  al('tomarRuta', () => tomar(t, x.id));
+  const mapa = L.map('mapaRuta').setView([-30.6015,-71.199], 13);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    {maxZoom:19, attribution:'© OpenStreetMap'}).addTo(mapa);
+  const pts = [['A',x.origen_lat,x.origen_lng],['B',x.destino_lat,x.destino_lng]]
+    .filter(p => p[1] != null).map(p => {
+      const ll = L.latLng(p[1], p[2]);
+      L.marker(ll).addTo(mapa).bindTooltip(p[0], {permanent:true});
+      return ll;
+    });
+  if(pts.length) mapa.fitBounds(L.latLngBounds(pts), {padding:[40,40], maxZoom:16});
+  if(pts.length < 2){ $('km').textContent = 'Falta un punto en el mapa: no hay distancia'; return; }
+  const km = m => (m/1000).toFixed(1).replace('.', ',') + ' km';
+  const [a,b] = pts;
+  let linea, texto;
+  try{
+    const r = await (await fetch(`https://router.project-osrm.org/route/v1/driving/${a.lng},${a.lat};${b.lng},${b.lat}?overview=full&geometries=geojson`)).json();
+    linea = r.routes[0].geometry.coordinates.map(c => [c[1],c[0]]);
+    texto = 'Viaje: ' + km(r.routes[0].distance) + ' por calle';
+  }catch(e){
+    linea = pts; texto = 'Aprox. ' + km(mapa.distance(a,b)) + ' en línea recta';
+  }
+  if(abierta !== x.id || !caja.isConnected) return;
+  L.polyline(linea, {weight:5}).addTo(mapa);
+  mapa.fitBounds(L.latLngBounds(linea), {padding:[30,30]});
+  $('km').textContent = texto;
+}
+
 /* conductor */
 const waze = (lat,lng,texto) => 'https://waze.com/ul?' +
   (lat != null ? `ll=${lat},${lng}` : `q=${encodeURIComponent(texto)}`) + '&navigate=yes';
@@ -237,18 +282,20 @@ async function conductor(mio){
     h = `<button id="estado" class="${p.disponible ? '' : 'gris'}">${p.disponible ?
       '🟢 Disponible (tocar para pausar)' : '⚪ No disponible (tocar para activar)'}</button><p></p>`;
     h += p.pendientes.map((x,i) => `<div class="card"><b>${esc(x.pasajero)}</b><p>Desde: ${esc(x.origen)}<br>
-      Hasta: ${esc(x.destino)}</p><button id="tomar${i}">Tomar servicio</button></div>`).join('')
+      Hasta: ${esc(x.destino)}</p><button class="gris" id="ver${i}">Ver ruta</button><button id="tomar${i}">Tomar servicio</button></div>`).join('')
       || (p.disponible ? '<p>Esperando solicitudes…</p>' : '');
   }
   h += '<button class="gris" id="salir">Cerrar sesión</button>';
+  if(abierta && !p.pendientes.some(x => x.id === abierta)) cerrarRuta();
   if(p.pendientes.some(x => !vistos.includes(x.id))) sonar();
   vistos = p.pendientes.map(x => x.id);
   if(!pintar(h)) return;
   al('estado', () => rpc('cambiar_disponible',{p_token:t,p_disponible:!p.disponible}));
   al('fin', () => rpc('terminar_servicio',{p_token:t}));
-  p.pendientes.forEach((x,i) => al('tomar'+i, async () => {
-    if(!await rpc('tomar_servicio',{p_token:t,p_id:x.id})) alert('Otro conductor lo tomó primero');
-  }));
+  p.pendientes.forEach((x,i) => {
+    al('tomar'+i, () => tomar(t, x.id));
+    if($('ver'+i)) $('ver'+i).onclick = () => verRuta(t, x);
+  });
   al('salir', async () => {
     await rpc('cambiar_disponible',{p_token:t,p_disponible:false});
     guardar('token'); vista = '';
@@ -288,7 +335,7 @@ enlace('manifest', URL.createObjectURL(new Blob([JSON.stringify({
 
 /* la app instalada recuerda si eras conductor */
 if(!location.hash && leer('token')) location.hash = 'conductor';
-window.onhashchange = () => { vista = ''; refrescar(); };
+window.onhashchange = () => { cerrarRuta(); vista = ''; refrescar(); };
 db.channel('timbre').on('postgres_changes',
   {event:'UPDATE', schema:'public', table:'avisos'}, refrescar).subscribe();
 setInterval(refrescar, 6000);
