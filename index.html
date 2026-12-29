@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Transporte Ovalle</title>
 <meta name="theme-color" content="#0b6e4f">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Transporte">
 <style>
@@ -95,17 +98,27 @@ async function direccion(ll){
   }catch(e){ return 'Ubicación en el mapa'; }
 }
 function formulario(){
-  if(!pintar(`<div class="card"><input id="n" placeholder="Tu nombre" maxlength="40">
+  if(!pintar(`<div class="card"><input id="n" placeholder="Nombre de quien viaja" maxlength="40">
+    <input id="tel" type="tel" placeholder="Teléfono de quien viaja (opcional)" maxlength="20">
+    <p><b>A · ¿Dónde lo buscamos?</b></p>
     <button id="gps">📍 Usar mi ubicación</button>
-    <div id="manual" hidden><input id="o" placeholder="Escribe de dónde sales" maxlength="120" autocomplete="off"><div id="lo"></div></div>
-    <input id="d" placeholder="¿A dónde vas?" maxlength="120" autocomplete="off"><div id="ld"></div>
-    <button class="gris" id="marcar">Marcar destino en el mapa</button>
+    <button class="gris" id="escribir">⌨️ Escribir dirección</button>
+    <input id="o" placeholder="Dirección de salida" maxlength="120" autocomplete="off"><div id="lo"></div>
+    <p><b>B · ¿A dónde va?</b></p>
+    <input id="d" placeholder="Dirección de destino" maxlength="120" autocomplete="off"><div id="ld"></div>
+    <p>Toca el mapa o arrastra un marcador para ajustar.</p>
+    <button class="op" id="mo"></button><button class="op" id="md"></button>
     <div id="mapa"></div><button id="pedir">Pedir transporte</button></div>`)) return;
   const puntos = {}, pines = {};
-  let marcando = false;
+  let activo;
   const mapa = L.map('mapa').setView([-30.6015,-71.199], 14);
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',
     {maxZoom:19, attribution:'© OpenStreetMap'}).addTo(mapa);
+  function elegir(k){
+    activo = k;
+    $('mo').textContent = (k === 'o' ? '✅ ' : '') + 'Al tocar el mapa: marcar A';
+    $('md').textContent = (k === 'd' ? '✅ ' : '') + 'Al tocar el mapa: marcar B';
+  }
   function quitar(k){
     if(pines[k]) pines[k].remove();
     delete pines[k]; delete puntos[k];
@@ -114,25 +127,29 @@ function formulario(){
     quitar(k);
     puntos[k] = ll;
     pines[k] = L.marker(ll, {draggable:true}).addTo(mapa)
-      .bindTooltip(k === 'o' ? 'Salida' : 'Destino', {permanent:true});
-    pines[k].on('dragend', () => {
-      puntos[k] = pines[k].getLatLng();
-      if(k === 'd') $('d').value = 'Punto marcado en el mapa';
-    });
+      .bindTooltip(k === 'o' ? 'A' : 'B', {permanent:true});
+    pines[k].on('dragend', () => ajustar(k, pines[k].getLatLng()));
+  }
+  async function ajustar(k, ll){
+    puntos[k] = ll;
+    $('l'+k).innerHTML = ''; $(k).value = 'Buscando dirección…';
+    const texto = await direccion(ll);
+    if(puntos[k] === ll) $(k).value = texto.slice(0,120);
   }
   function buscar(k){
     let espera;
     const campo = $(k), lista = $('l'+k);
+    campo.onfocus = () => elegir(k);
     campo.oninput = () => {
       clearTimeout(espera); quitar(k); lista.innerHTML = '';
       const q = campo.value.trim();
       if(q.length < 3) return;
       espera = setTimeout(async () => {
         try{
-          const r = await (await fetch(`${PHOTON}/api/?q=${encodeURIComponent(q)}&lat=-30.6&lon=-71.2&bbox=-71.8,-32.3,-69.8,-29&limit=6`)).json();
-          if(campo.value.trim() !== q) return;
-          lista.innerHTML = '';
-          r.features.filter(f => f.properties.countrycode === 'CL').forEach(f => {
+          const r = await (await fetch(`${PHOTON}/api/?q=${encodeURIComponent(q)}&lat=-30.6015&lon=-71.199&bbox=-71.45,-30.75,-70.95,-30.45&limit=6`)).json();
+          if(campo.value.trim() !== q || puntos[k]) return;
+          lista.innerHTML = r.features.length ? '' : 'Sin resultados: márcalo en el mapa.';
+          r.features.forEach(f => {
             const b = document.createElement('button');
             b.className = 'op'; b.textContent = lugar(f.properties);
             b.onclick = () => {
@@ -142,44 +159,32 @@ function formulario(){
             };
             lista.appendChild(b);
           });
-        }catch(e){ lista.textContent = 'No se pudo buscar. Marca el punto en el mapa.'; }
+        }catch(e){ lista.textContent = 'No se pudo buscar. Márcalo en el mapa.'; }
       }, 600);
     };
   }
-  buscar('o'); buscar('d');
-  mapa.on('click', e => {
-    if(!marcando) return;
-    marcando = false;
-    poner('d', e.latlng);
-    $('d').value = 'Punto marcado en el mapa'; $('ld').innerHTML = '';
-  });
-  $('marcar').onclick = () => {
-    marcando = true;
-    $('mapa').scrollIntoView({behavior:'smooth'});
-    alert('Toca en el mapa el lugar de destino');
-  };
+  buscar('o'); buscar('d'); elegir('o');
+  $('mo').onclick = () => elegir('o');
+  $('md').onclick = () => elegir('d');
+  mapa.on('click', e => { poner(activo, e.latlng); ajustar(activo, e.latlng); });
+  $('escribir').onclick = () => { $('o').value = ''; quitar('o'); $('o').focus(); };
   al('gps', () => new Promise(listo => {
-    const fallo = () => {
-      $('manual').hidden = false;
-      alert('No pudimos ver tu ubicación. Escribe de dónde sales.');
-      listo();
-    };
+    const fallo = () => { alert('No pudimos ver tu ubicación. Escribe la dirección.'); listo(); };
     if(!navigator.geolocation) return fallo();
     navigator.geolocation.getCurrentPosition(g => {
       const ll = L.latLng(g.coords.latitude, g.coords.longitude);
-      $('manual').hidden = true;
-      poner('o', ll); mapa.setView(ll, 17); listo();
+      poner('o', ll); mapa.setView(ll, 17); ajustar('o', ll); elegir('d'); listo();
     }, fallo, {enableHighAccuracy:true, timeout:15000});
   }));
   al('pedir', async () => {
-    const n = $('n').value.trim(), d = $('d').value.trim(), manual = !$('manual').hidden;
-    let o = manual ? $('o').value.trim() : '';
-    if(!manual && !puntos.o) return alert('Toca "Usar mi ubicación"');
-    if(!manual) o = await direccion(puntos.o);
-    if(!n || !o || !d) return alert('Completa tu nombre, salida y destino');
-    const id = await rpc('pedir_transporte',{p_nombre:n, p_origen:o.slice(0,120), p_destino:d,
-      p_origen_lat:puntos.o?.lat ?? null, p_origen_lng:puntos.o?.lng ?? null,
-      p_destino_lat:puntos.d?.lat ?? null, p_destino_lng:puntos.d?.lng ?? null});
+    const n = $('n').value.trim();
+    if(!n) return alert('Falta el nombre de quien viaja');
+    if(!puntos.o) return alert('Falta el punto A: elígelo de la lista o márcalo en el mapa');
+    if(!puntos.d) return alert('Falta el punto B: elígelo de la lista o márcalo en el mapa');
+    const texto = k => { const v = $(k).value.trim(); return !v || v === 'Buscando dirección…' ? 'Ubicación en el mapa' : v.slice(0,120); };
+    const id = await rpc('pedir_transporte',{p_nombre:n, p_origen:texto('o'), p_destino:texto('d'),
+      p_origen_lat:puntos.o.lat, p_origen_lng:puntos.o.lng,
+      p_destino_lat:puntos.d.lat, p_destino_lng:puntos.d.lng, p_telefono:$('tel').value.trim()});
     guardar('pedido', id); guardar('hora', Date.now());
   });
 }
@@ -357,6 +362,7 @@ function seguir(activo){
 document.addEventListener('visibilitychange', () => { if(!document.hidden && watch !== null) pantallaEncendida(); });
 
 /* conductor */
+const fono = t => t ? `<br>📞 <a href="tel:${esc(t)}" style="color:inherit">${esc(t)}</a>` : '';
 const waze = (lat,lng,texto) => 'https://waze.com/ul?' +
   (lat != null ? `ll=${lat},${lng}` : `q=${encodeURIComponent(texto)}`) + '&navigate=yes';
 async function login(){
@@ -383,7 +389,7 @@ async function conductor(mio){
   const s = p.servicio_actual;
   let h;
   if(s){
-    h = `<div class="card"><h2>Servicio en curso</h2><p><b>${esc(s.pasajero)}</b><br>
+    h = `<div class="card"><h2>Servicio en curso</h2><p><b>${esc(s.pasajero)}</b>${fono(s.telefono)}<br>
       Desde: ${esc(s.origen)}<br>Hasta: ${esc(s.destino)}</p>
       <a class="btn" target="_blank" href="${waze(s.origen_lat,s.origen_lng,s.origen)}">Ir a buscarlo en Waze</a>
       <a class="btn" target="_blank" href="${waze(s.destino_lat,s.destino_lng,s.destino)}">Llevarlo en Waze</a>
@@ -391,7 +397,7 @@ async function conductor(mio){
   } else {
     h = `<button id="estado" class="${p.disponible ? '' : 'gris'}">${p.disponible ?
       '🟢 Disponible (tocar para pausar)' : '⚪ No disponible (tocar para activar)'}</button><p></p>`;
-    h += p.pendientes.map((x,i) => `<div class="card"><b>${esc(x.pasajero)}</b><p>Desde: ${esc(x.origen)}<br>
+    h += p.pendientes.map((x,i) => `<div class="card"><b>${esc(x.pasajero)}</b>${fono(x.telefono)}<p>Desde: ${esc(x.origen)}<br>
       Hasta: ${esc(x.destino)}</p><button class="gris" id="ver${i}">Ver ruta</button><button id="tomar${i}">Tomar servicio</button></div>`).join('')
       || (p.disponible ? '<p>Esperando solicitudes…</p>' : '');
   }
@@ -425,26 +431,8 @@ async function refrescar(){
   catch(e){ pintar(`<div class="card">Sin conexión o error: ${esc(e.message)}</div>`); }
 }
 
-/* icono y manifest (PWA) */
-function icono(n){
-  const c = document.createElement('canvas'); c.width = c.height = n;
-  const x = c.getContext('2d');
-  x.fillStyle = '#0b6e4f'; x.fillRect(0,0,n,n);
-  x.font = n*.6 + 'px sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
-  x.fillText('🚗', n/2, n/2);
-  return c.toDataURL('image/png');
-}
-function enlace(rel, href){
-  const l = document.createElement('link'); l.rel = rel; l.href = href;
-  document.head.appendChild(l);
-}
-const base = location.href.split('#')[0];
-enlace('apple-touch-icon', icono(180));
-enlace('manifest', URL.createObjectURL(new Blob([JSON.stringify({
-  name:'Transporte Ovalle', short_name:'Transporte', start_url:base, display:'standalone',
-  background_color:'#0b6e4f', theme_color:'#0b6e4f',
-  icons:[192,512].map(n => ({src:icono(n), sizes:n+'x'+n, type:'image/png'}))
-})], {type:'application/manifest+json'})));
+/* PWA */
+if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', {scope:'./'});
 
 /* la app instalada recuerda si eras conductor */
 if(!location.hash && leer('token')) location.hash = 'conductor';
@@ -457,4 +445,3 @@ refrescar();
 </script>
 </body>
 </html>
-
