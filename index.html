@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Transporte Ovalle</title>
+<meta name="theme-color" content="#0b6e4f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Transporte">
+<style>
+:root{--bg:#f3f5f4;--card:#fff;--tx:#15201c;--br:#d5ddd9;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#101513;--card:#1b2320;--tx:#eef3f1;--br:#34413c}}
+*{box-sizing:border-box;font-family:system-ui,sans-serif}
+body{margin:0;background:var(--bg);color:var(--tx);padding:calc(16px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom))}
+main{max-width:440px;margin:auto}
+h1{font-size:1.5rem}
+.card{background:var(--card);border:1px solid var(--br);border-radius:14px;padding:16px;margin-bottom:12px}
+input,select,button{width:100%;font-size:17px;padding:14px;margin-top:10px;border-radius:10px;border:1px solid var(--br);background:var(--card);color:var(--tx)}
+button{background:#0b6e4f;color:#fff;border:0;font-weight:700}
+button.gris{background:#66706c}
+.link{display:block;text-align:center;margin-top:24px;color:inherit}
+</style>
+</head>
+<body>
+<main>
+<h1>🚗 Transporte Ovalle</h1>
+<div id="app">Cargando…</div>
+<a href="#" id="cambio" class="link"></a>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.js"></script>
+<script>
+const db = supabase.createClient('https://gazfokkjbdkeoslvrbno.supabase.co','sb_publishable_Q1S2yqqT8-jgt-8GzAzP0A_YepLdmNa');
+const $ = id => document.getElementById(id);
+const esc = t => String(t).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+const guardar = (k,v) => v ? localStorage.setItem(k,v) : localStorage.removeItem(k);
+const leer = k => localStorage.getItem(k);
+let vista = '', vistos = [], audio, turno = 0;
+
+async function rpc(nombre, datos){
+  const {data,error} = await db.rpc(nombre, datos);
+  if(error){ throw error; }
+  return data;
+}
+function pintar(html){
+  if(html !== vista){ vista = html; $('app').innerHTML = html; return true; }
+  return false;
+}
+function al(id, fn){
+  const b = $(id);
+  if(b) b.onclick = async () => {
+    b.disabled = true;
+    try{ await fn(); }catch(e){ alert(e.message); }
+    b.disabled = false;
+    refrescar();
+  };
+}
+
+/* sonido */
+function activarSonido(){
+  audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+  audio.resume();
+}
+document.addEventListener('click', activarSonido);
+function sonar(){
+  if(!audio) return;
+  [0,.3,.6].forEach(t => {
+    const o = audio.createOscillator();
+    o.frequency.value = 880;
+    o.connect(audio.destination);
+    o.start(audio.currentTime + t);
+    o.stop(audio.currentTime + t + .2);
+  });
+  if(navigator.vibrate) navigator.vibrate([200,100,200]);
+}
+
+/* pasajero */
+function formulario(){
+  if(pintar(`<div class="card"><input id="n" placeholder="Tu nombre" maxlength="40">
+    <input id="o" placeholder="¿De dónde sales?" maxlength="120">
+    <input id="d" placeholder="¿A dónde vas?" maxlength="120">
+    <button id="pedir">Pedir transporte</button></div>`))
+  al('pedir', async () => {
+    const [n,o,d] = ['n','o','d'].map(i => $(i).value.trim());
+    if(!n || !o || !d) return alert('Completa los tres datos');
+    const id = await rpc('pedir_transporte',{p_nombre:n,p_origen:o,p_destino:d});
+    guardar('pedido', id); guardar('hora', Date.now());
+  });
+}
+async function pasajero(mio){
+  const id = leer('pedido');
+  if(!id) return formulario();
+  const s = await rpc('ver_solicitud',{p_id:id});
+  if(mio !== turno) return;
+  if(!s){ guardar('pedido'); return formulario(); }
+  let h;
+  if(s.estado === 'pendiente'){
+    const tarde = Date.now() - leer('hora') > 30*60*1000;
+    h = `<div class="card"><h2>${tarde ? 'Nadie pudo tomar tu pedido' : 'Buscando conductor…'}</h2>
+      <button class="gris" id="cancelar">Cancelar</button></div>`;
+  } else if(s.estado === 'tomada'){
+    const c = s.conductor;
+    h = `<div class="card"><h2>${esc(c.nombre)} va a buscarte</h2>
+      <p>${esc(c.auto)} ${esc(c.color)}<br>Patente <b>${esc(c.patente)}</b></p></div>`;
+  } else {
+    h = `<div class="card"><h2>Viaje ${s.estado === 'terminada' ? 'terminado' : 'cancelado'}</h2><button id="nuevo">Pedir otro</button></div>`;
+  }
+  if(pintar(h)){
+    al('cancelar', async () => {
+      if(await rpc('cancelar_solicitud',{p_id:id})) guardar('pedido');
+    });
+    al('nuevo', async () => guardar('pedido'));
+  }
+}
+
+/* conductor */
+async function login(){
+  if(vista.includes('id="entrar"')) return;
+  const lista = await rpc('listar_conductores');
+  pintar(`<div class="card"><h2>Conductores</h2><select id="quien">${lista.map(c =>
+    `<option value="${c.id}">${esc(c.nombre)}</option>`).join('')}</select>
+    <input id="pin" type="password" inputmode="numeric" placeholder="PIN">
+    <button id="entrar">Entrar</button></div>`);
+  al('entrar', async () => {
+    activarSonido();
+    const t = await rpc('entrar',{p_conductor:Number($('quien').value),p_pin:$('pin').value});
+    if(!t) return alert('PIN incorrecto o bloqueado por 15 minutos');
+    guardar('token', t); vista = '';
+  });
+}
+async function conductor(mio){
+  const t = leer('token');
+  if(!t) return login();
+  const p = await rpc('mi_pantalla',{p_token:t});
+  if(mio !== turno) return;
+  if(!p){ guardar('token'); return login(); }
+  const s = p.servicio_actual;
+  let h;
+  if(s){
+    h = `<div class="card"><h2>Servicio en curso</h2><p><b>${esc(s.pasajero)}</b><br>
+      Desde: ${esc(s.origen)}<br>Hasta: ${esc(s.destino)}</p>
+      <button id="fin">Servicio terminado</button></div>`;
+  } else {
+    h = `<button id="estado" class="${p.disponible ? '' : 'gris'}">${p.disponible ?
+      '🟢 Disponible (tocar para pausar)' : '⚪ No disponible (tocar para activar)'}</button><p></p>`;
+    h += p.pendientes.map((x,i) => `<div class="card"><b>${esc(x.pasajero)}</b><p>Desde: ${esc(x.origen)}<br>
+      Hasta: ${esc(x.destino)}</p><button id="tomar${i}">Tomar servicio</button></div>`).join('')
+      || (p.disponible ? '<p>Esperando solicitudes…</p>' : '');
+  }
+  h += '<button class="gris" id="salir">Cerrar sesión</button>';
+  if(p.pendientes.some(x => !vistos.includes(x.id))) sonar();
+  vistos = p.pendientes.map(x => x.id);
+  if(!pintar(h)) return;
+  al('estado', () => rpc('cambiar_disponible',{p_token:t,p_disponible:!p.disponible}));
+  al('fin', () => rpc('terminar_servicio',{p_token:t}));
+  p.pendientes.forEach((x,i) => al('tomar'+i, async () => {
+    if(!await rpc('tomar_servicio',{p_token:t,p_id:x.id})) alert('Otro conductor lo tomó primero');
+  }));
+  al('salir', async () => {
+    await rpc('cambiar_disponible',{p_token:t,p_disponible:false});
+    guardar('token'); vista = '';
+  });
+}
+
+/* general */
+async function refrescar(){
+  const mio = ++turno;
+  const esConductor = location.hash === '#conductor';
+  $('cambio').textContent = esConductor ? 'Soy pasajero' : 'Soy conductor';
+  $('cambio').href = esConductor ? '#pasajero' : '#conductor';
+  try{ await (esConductor ? conductor(mio) : pasajero(mio)); }
+  catch(e){ pintar(`<div class="card">Sin conexión o error: ${esc(e.message)}</div>`); }
+}
+
+/* icono y manifest (PWA) */
+function icono(n){
+  const c = document.createElement('canvas'); c.width = c.height = n;
+  const x = c.getContext('2d');
+  x.fillStyle = '#0b6e4f'; x.fillRect(0,0,n,n);
+  x.font = n*.6 + 'px sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.fillText('🚗', n/2, n/2);
+  return c.toDataURL('image/png');
+}
+function enlace(rel, href){
+  const l = document.createElement('link'); l.rel = rel; l.href = href;
+  document.head.appendChild(l);
+}
+const base = location.href.split('#')[0];
+enlace('apple-touch-icon', icono(180));
+enlace('manifest', URL.createObjectURL(new Blob([JSON.stringify({
+  name:'Transporte Ovalle', short_name:'Transporte', start_url:base, display:'standalone',
+  background_color:'#0b6e4f', theme_color:'#0b6e4f',
+  icons:[192,512].map(n => ({src:icono(n), sizes:n+'x'+n, type:'image/png'}))
+})], {type:'application/manifest+json'})));
+
+/* la app instalada recuerda si eras conductor */
+if(!location.hash && leer('token')) location.hash = 'conductor';
+window.onhashchange = () => { vista = ''; refrescar(); };
+db.channel('timbre').on('postgres_changes',
+  {event:'UPDATE', schema:'public', table:'avisos'}, refrescar).subscribe();
+setInterval(refrescar, 6000);
+document.addEventListener('visibilitychange', () => { if(!document.hidden) refrescar(); });
+refrescar();
+</script>
+</body>
+</html>
