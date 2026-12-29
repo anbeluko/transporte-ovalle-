@@ -19,7 +19,11 @@ input,select,button{width:100%;font-size:17px;padding:14px;margin-top:10px;borde
 button{background:#0b6e4f;color:#fff;border:0;font-weight:700}
 button.gris{background:#66706c}
 .link{display:block;text-align:center;margin-top:24px;color:inherit}
+#mapa{height:280px;border-radius:10px;margin-top:10px;z-index:0}
+button.op{background:var(--card);color:var(--tx);border:1px solid var(--br);font-weight:400;text-align:left;margin-top:4px}
+a.btn{display:block;text-align:center;padding:14px;margin-top:10px;border-radius:10px;background:#0a7ea4;color:#fff;font-weight:700;text-decoration:none}
 </style>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
 </head>
 <body>
 <main>
@@ -28,6 +32,7 @@ button.gris{background:#66706c}
 <a href="#" id="cambio" class="link"></a>
 </main>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
 const db = supabase.createClient('https://gazfokkjbdkeoslvrbno.supabase.co','sb_publishable_Q1S2yqqT8-jgt-8GzAzP0A_YepLdmNa');
 const $ = id => document.getElementById(id);
@@ -74,15 +79,100 @@ function sonar(){
 }
 
 /* pasajero */
+const PHOTON = 'https://photon.komoot.io';
+const lugar = p => [p.name, [p.street,p.housenumber].filter(Boolean).join(' '), p.city].filter(Boolean).join(', ');
+async function direccion(ll){
+  try{
+    const r = await (await fetch(`${PHOTON}/reverse?lat=${ll.lat}&lon=${ll.lng}`)).json();
+    return lugar(r.features[0].properties) || 'Ubicación en el mapa';
+  }catch(e){ return 'Ubicación en el mapa'; }
+}
 function formulario(){
-  if(pintar(`<div class="card"><input id="n" placeholder="Tu nombre" maxlength="40">
-    <input id="o" placeholder="¿De dónde sales?" maxlength="120">
-    <input id="d" placeholder="¿A dónde vas?" maxlength="120">
-    <button id="pedir">Pedir transporte</button></div>`))
+  if(!pintar(`<div class="card"><input id="n" placeholder="Tu nombre" maxlength="40">
+    <button id="gps">📍 Usar mi ubicación</button>
+    <div id="manual" hidden><input id="o" placeholder="Escribe de dónde sales" maxlength="120" autocomplete="off"><div id="lo"></div></div>
+    <input id="d" placeholder="¿A dónde vas?" maxlength="120" autocomplete="off"><div id="ld"></div>
+    <button class="gris" id="marcar">Marcar destino en el mapa</button>
+    <div id="mapa"></div><button id="pedir">Pedir transporte</button></div>`)) return;
+  const puntos = {}, pines = {};
+  let marcando = false;
+  const mapa = L.map('mapa').setView([-30.6015,-71.199], 14);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    {maxZoom:19, attribution:'© OpenStreetMap'}).addTo(mapa);
+  function quitar(k){
+    if(pines[k]) pines[k].remove();
+    delete pines[k]; delete puntos[k];
+  }
+  function poner(k, ll){
+    quitar(k);
+    puntos[k] = ll;
+    pines[k] = L.marker(ll, {draggable:true}).addTo(mapa)
+      .bindTooltip(k === 'o' ? 'Salida' : 'Destino', {permanent:true});
+    pines[k].on('dragend', () => {
+      puntos[k] = pines[k].getLatLng();
+      if(k === 'd') $('d').value = 'Punto marcado en el mapa';
+    });
+  }
+  function buscar(k){
+    let espera;
+    const campo = $(k), lista = $('l'+k);
+    campo.oninput = () => {
+      clearTimeout(espera); quitar(k); lista.innerHTML = '';
+      const q = campo.value.trim();
+      if(q.length < 3) return;
+      espera = setTimeout(async () => {
+        try{
+          const r = await (await fetch(`${PHOTON}/api/?q=${encodeURIComponent(q)}&lat=-30.6&lon=-71.2&bbox=-71.8,-32.3,-69.8,-29&limit=6`)).json();
+          if(campo.value.trim() !== q) return;
+          lista.innerHTML = '';
+          r.features.filter(f => f.properties.countrycode === 'CL').forEach(f => {
+            const b = document.createElement('button');
+            b.className = 'op'; b.textContent = lugar(f.properties);
+            b.onclick = () => {
+              const [lng,lat] = f.geometry.coordinates;
+              campo.value = b.textContent.slice(0,120); lista.innerHTML = '';
+              poner(k, L.latLng(lat,lng)); mapa.setView([lat,lng], 16);
+            };
+            lista.appendChild(b);
+          });
+        }catch(e){ lista.textContent = 'No se pudo buscar. Marca el punto en el mapa.'; }
+      }, 600);
+    };
+  }
+  buscar('o'); buscar('d');
+  mapa.on('click', e => {
+    if(!marcando) return;
+    marcando = false;
+    poner('d', e.latlng);
+    $('d').value = 'Punto marcado en el mapa'; $('ld').innerHTML = '';
+  });
+  $('marcar').onclick = () => {
+    marcando = true;
+    $('mapa').scrollIntoView({behavior:'smooth'});
+    alert('Toca en el mapa el lugar de destino');
+  };
+  al('gps', () => new Promise(listo => {
+    const fallo = () => {
+      $('manual').hidden = false;
+      alert('No pudimos ver tu ubicación. Escribe de dónde sales.');
+      listo();
+    };
+    if(!navigator.geolocation) return fallo();
+    navigator.geolocation.getCurrentPosition(g => {
+      const ll = L.latLng(g.coords.latitude, g.coords.longitude);
+      $('manual').hidden = true;
+      poner('o', ll); mapa.setView(ll, 17); listo();
+    }, fallo, {enableHighAccuracy:true, timeout:15000});
+  }));
   al('pedir', async () => {
-    const [n,o,d] = ['n','o','d'].map(i => $(i).value.trim());
-    if(!n || !o || !d) return alert('Completa los tres datos');
-    const id = await rpc('pedir_transporte',{p_nombre:n,p_origen:o,p_destino:d});
+    const n = $('n').value.trim(), d = $('d').value.trim(), manual = !$('manual').hidden;
+    let o = manual ? $('o').value.trim() : '';
+    if(!manual && !puntos.o) return alert('Toca "Usar mi ubicación"');
+    if(!manual) o = await direccion(puntos.o);
+    if(!n || !o || !d) return alert('Completa tu nombre, salida y destino');
+    const id = await rpc('pedir_transporte',{p_nombre:n, p_origen:o.slice(0,120), p_destino:d,
+      p_origen_lat:puntos.o?.lat ?? null, p_origen_lng:puntos.o?.lng ?? null,
+      p_destino_lat:puntos.d?.lat ?? null, p_destino_lng:puntos.d?.lng ?? null});
     guardar('pedido', id); guardar('hora', Date.now());
   });
 }
@@ -113,6 +203,8 @@ async function pasajero(mio){
 }
 
 /* conductor */
+const waze = (lat,lng,texto) => 'https://waze.com/ul?' +
+  (lat != null ? `ll=${lat},${lng}` : `q=${encodeURIComponent(texto)}`) + '&navigate=yes';
 async function login(){
   if(vista.includes('id="entrar"')) return;
   const lista = await rpc('listar_conductores');
@@ -138,6 +230,8 @@ async function conductor(mio){
   if(s){
     h = `<div class="card"><h2>Servicio en curso</h2><p><b>${esc(s.pasajero)}</b><br>
       Desde: ${esc(s.origen)}<br>Hasta: ${esc(s.destino)}</p>
+      <a class="btn" target="_blank" href="${waze(s.origen_lat,s.origen_lng,s.origen)}">Ir a buscarlo en Waze</a>
+      <a class="btn" target="_blank" href="${waze(s.destino_lat,s.destino_lng,s.destino)}">Llevarlo en Waze</a>
       <button id="fin">Servicio terminado</button></div>`;
   } else {
     h = `<button id="estado" class="${p.disponible ? '' : 'gris'}">${p.disponible ?
