@@ -201,13 +201,16 @@ async function pasajero(mio){
       <button class="gris" id="cancelar">Cancelar</button></div>`;
   } else if(s.estado === 'tomada'){
     const c = s.conductor;
+    guardar('hora', Date.now());
     h = `<div class="card"><h2>${esc(c.nombre)} va a buscarte</h2>
-      <p>${esc(c.auto)} ${esc(c.color)}<br>Patente <b>${esc(c.patente)}</b></p></div><div id="mapaVivo"></div><p id="eta"></p><div id="chat"></div>`;
+      <p>${esc(c.auto)} ${esc(c.color)}<br>Patente <b>${esc(c.patente)}</b></p>
+      <button class="gris" id="cancelar">Cancelar</button></div><div id="mapaVivo"></div><p id="eta"></p><div id="chat"></div>`;
   } else {
     h = `<div class="card"><h2>Viaje ${s.estado === 'terminada' ? 'terminado' : 'cancelado'}</h2><button id="nuevo">Pedir otro</button></div>`;
   }
   if(pintar(h)){
     al('cancelar', async () => {
+      if(!confirm('¿Seguro que quieres cancelar?')) return;
       if(await rpc('cancelar_solicitud',{p_id:id})) guardar('pedido');
     });
     al('nuevo', async () => guardar('pedido'));
@@ -393,7 +396,9 @@ async function conductor(mio){
       Desde: ${esc(s.origen)}<br>Hasta: ${esc(s.destino)}</p>
       <a class="btn" target="_blank" href="${waze(s.origen_lat,s.origen_lng,s.origen)}">Ir a buscarlo en Waze</a>
       <a class="btn" target="_blank" href="${waze(s.destino_lat,s.destino_lng,s.destino)}">Llevarlo en Waze</a>
-      <p id="gps2"></p><button id="fin">Servicio terminado</button></div><div id="chat"></div>`;
+      <p id="gps2"></p><button id="fin">Servicio terminado</button>
+      <button class="gris" id="noaparecio">Pasajero no apareció</button>
+      <button class="gris" id="nopuedo">No puedo hacer el servicio</button></div><div id="chat"></div>`;
   } else {
     h = `<button id="estado" class="${p.disponible ? '' : 'gris'}">${p.disponible ?
       '🟢 Disponible (tocar para pausar)' : '⚪ No disponible (tocar para activar)'}</button><p></p>`;
@@ -411,6 +416,11 @@ async function conductor(mio){
   if(!cambio) return;
   al('estado', () => rpc('cambiar_disponible',{p_token:t,p_disponible:!p.disponible}));
   al('fin', () => rpc('terminar_servicio',{p_token:t}));
+  const soltar = async (cancelar, pregunta) => {
+    if(confirm(pregunta)) await rpc('soltar_servicio',{p_token:t, p_cancelar:cancelar});
+  };
+  al('noaparecio', () => soltar(true, '¿Confirmas que el pasajero no apareció? La solicitud quedará cancelada.'));
+  al('nopuedo', () => soltar(false, '¿Seguro que no puedes hacer el servicio? Pasará a otro conductor.'));
   p.pendientes.forEach((x,i) => {
     al('tomar'+i, () => tomar(t, x.id));
     if($('ver'+i)) $('ver'+i).onclick = () => verRuta(t, x);
